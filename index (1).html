@@ -1,0 +1,115 @@
+<title>3D એનિમેશન સ્ટુડિયો</title>
+<meta name="claude:search" content="ફોનમાં ચાલતું નાનું 3D એનિમેશન એપ (mini Blender). આકાર ઉમેરો, ખસાડો, ફેરવો, કીફ્રેમ મૂકો અને એનિમેશન ચલાવો. 3D animation editor with timeline.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: viewport on top, timeline and controls below */
+:root{color-scheme:dark;--bg:#20232a;--view:#2b2f38;--panel:#343a45;--fg:#edf0f5;--mute:#a7afbd;--line:#484f5d;--acc:#f29b38;--onacc:#1c1408}
+body{background:var(--bg);color:var(--fg);font-family:'Noto Sans Gujarati',system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding-block:8px 24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:10px}
+h1{font-size:17px;margin:0}
+canvas{width:100%;height:46vh;min-height:260px;background:var(--view);border-radius:8px;touch-action:none;display:block}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button,input[type=color]{font:inherit;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;min-height:40px}
+button.on{background:var(--acc);color:var(--onacc);border-color:var(--acc)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc)}
+input[type=range]{width:100%;accent-color:var(--acc);min-width:0}
+.ax{display:grid;grid-template-columns:20px 1fr 48px;gap:8px;align-items:center;font-variant-numeric:tabular-nums}
+#keys{position:relative;height:10px}
+#keys i{position:absolute;width:8px;height:8px;background:var(--acc);transform:translateX(-4px) rotate(45deg)}
+small{color:var(--mute)}
+</style>
+<main>
+<h1>3D એનિમેશન સ્ટુડિયો</h1>
+<canvas id="c" aria-label="3D દૃશ્ય"></canvas>
+<div><div class="row" style="justify-content:space-between"><button id="play">▶ ચલાવો</button><span id="time"></span><button id="key">◆ કીફ્રેમ</button><button id="unkey">◆ કાઢો</button></div>
+<input type="range" id="tl" min="0" max="120" value="0" aria-label="સમય"><div id="keys"></div></div>
+<div class="row" id="add"></div>
+<div class="row"><button data-m="p" class="on">ખસાડો</button><button data-m="r">ફેરવો</button><button data-m="s">કદ</button><input type="color" id="col" aria-label="રંગ"><button id="del">ડિલીટ</button></div>
+<div id="axes"></div>
+<div class="row"><button id="demo">નમૂનો</button><button id="clear">બધું સાફ કરો</button></div>
+<small>રીત: આકાર પર ટેપ કરો → સમય પસંદ કરો → ખસાડો. ફેરફાર તે સમયની કીફ્રેમ બને છે. કેમેરા ફેરવવા આંગળી ખેંચો, ઝૂમ માટે બે આંગળી. વીડિયો લેવા ફોનનું સ્ક્રીન રેકોર્ડિંગ વાપરો.</small>
+</main>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d'),END=120,FPS=24,TAU=Math.PI*2;
+function lathe(profile,n){const v=[],f=[];profile.forEach(([r,y])=>{for(let i=0;i<n;i++){const a=i/n*TAU;v.push([r*Math.cos(a),y,r*Math.sin(a)])}});
+for(let j=0;j<profile.length-1;j++)for(let i=0;i<n;i++){const a=j*n+i,b=j*n+(i+1)%n;f.push([a,a+n,b+n,b])}return{v,f}}
+const s=Math.SQRT1_2;
+const MESH={
+cube:lathe([[0,-.7],[1,-.7],[1,.7],[0,.7]],4),
+sphere:lathe(Array.from({length:11},(_,i)=>{const a=i/10*Math.PI;return[Math.sin(a),-Math.cos(a)]}),18),
+cyl:lathe([[0,-1],[.75,-1],[.75,1],[0,1]],18),
+cone:lathe([[0,-1],[.9,-1],[0,1]],18),
+pyr:lathe([[0,-.8],[1.2,-.8],[0,1]],4),
+ring:lathe(Array.from({length:11},(_,i)=>{const a=-i/10*TAU;return[1+.3*Math.cos(a),.3*Math.sin(a)]}),20)};
+MESH.cube.v=MESH.cube.v.map(([x,y,z])=>[(x-z)*s,y,(x+z)*s]);
+const NAMES={cube:'ઘન',sphere:'ગોળો',cyl:'નળાકાર',cone:'શંકુ',pyr:'પિરામિડ',ring:'રિંગ'};
+let objs=[],sel=null,frame=0,mode='p',playing=false,cam={yaw:.6,pitch:.45,d:14},drawn=[];
+const base=()=>({p:[0,1,0],r:[0,0,0],s:[1,1,1]}),copy=o=>JSON.parse(JSON.stringify(o));
+function at(o,t){const k=Object.keys(o.keys).map(Number).sort((a,b)=>a-b);if(!k.length)return o.base;
+let a=k[0],b=k[k.length-1];for(const x of k){if(x<=t)a=x}for(const x of k){if(x>=t){b=x;break}}if(t>b)b=a;
+const A=o.keys[a],B=o.keys[b];let u=a===b?0:(t-a)/(b-a);u=Math.max(0,Math.min(1,u));u=u*u*(3-2*u);
+const mix=n=>A[n].map((v,i)=>v+(B[n][i]-v)*u);return{p:mix('p'),r:mix('r'),s:mix('s')}}
+function world(v,T){let[x,y,z]=v.map((c,i)=>c*T.s[i]);const[a,b,c]=T.r.map(d=>d*Math.PI/180);let t;
+t=y*Math.cos(a)-z*Math.sin(a);z=y*Math.sin(a)+z*Math.cos(a);y=t;
+t=x*Math.cos(b)+z*Math.sin(b);z=-x*Math.sin(b)+z*Math.cos(b);x=t;
+t=x*Math.cos(c)-y*Math.sin(c);y=x*Math.sin(c)+y*Math.cos(c);x=t;
+return[x+T.p[0],y+T.p[1],z+T.p[2]]}
+function view([x,y,z]){const cy=Math.cos(cam.yaw),sy=Math.sin(cam.yaw),cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);
+const X=x*cy-z*sy,Z=x*sy+z*cy;return[X,y*cp-Z*sp,cam.d-(y*sp+Z*cp)]}
+function proj([x,y,z]){const k=Math.min(cv.width,cv.height*1.3)*1.2/z;return[cv.width/2+x*k,cv.height*.55-y*k]}
+function line(a,b,col){a=view(a);b=view(b);if(a[2]<.5||b[2]<.5)return;g.strokeStyle=col;g.beginPath();g.moveTo(...proj(a));g.lineTo(...proj(b));g.stroke()}
+function draw(){const d=Math.min(devicePixelRatio||1,2),w=cv.clientWidth*d,h=cv.clientHeight*d;if(cv.width!==Math.round(w)||cv.height!==Math.round(h)){cv.width=w;cv.height=h}
+g.clearRect(0,0,cv.width,cv.height);g.lineWidth=d;
+for(let i=-6;i<=6;i++){line([i,0,-6],[i,0,6],i?'#454b57':'#5d8fd6');line([-6,0,i],[6,0,i],i?'#454b57':'#d66565')}
+const faces=[];
+for(const o of objs){const T=at(o,frame),m=MESH[o.type],V=m.v.map(v=>view(world(v,T)));
+for(const f of m.f){const P=f.map(i=>V[i]);if(P.some(p=>p[2]<.5))continue;
+let n=[0,0,0];for(let i=0;i<P.length;i++){const a=P[i],b=P[(i+1)%P.length];n[0]+=(a[1]-b[1])*(a[2]+b[2]);n[1]+=(a[2]-b[2])*(a[0]+b[0]);n[2]+=(a[0]-b[0])*(a[1]+b[1])}
+const L=Math.hypot(...n);if(L<1e-6)continue;
+const light=.4+.6*Math.abs((n[0]*.4+n[1]*.7-n[2]*.6)/L/1.005);
+faces.push({o,z:P.reduce((q,p)=>q+p[2],0)/P.length,pts:P.map(proj),light})}}
+faces.sort((a,b)=>b.z-a.z);
+for(const f of faces){const n=parseInt(f.o.color.slice(1),16);g.fillStyle=`rgb(${[n>>16,n>>8&255,n&255].map(c=>c*f.light|0)})`;
+g.beginPath();f.pts.forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));g.closePath();g.fill();g.strokeStyle=f.o===sel?'#f29b38':g.fillStyle;g.stroke()}
+drawn=faces}
+function save(){try{localStorage.setItem('anim3d',JSON.stringify(objs))}catch(e){}}
+function sync(){$('tl').value=Math.round(frame);$('time').textContent=(frame/FPS).toFixed(1)+' / '+(END/FPS).toFixed(1)+' સે.';
+$('play').textContent=playing?'⏸ રોકો':'▶ ચલાવો';
+$('keys').innerHTML=sel?Object.keys(sel.keys).map(k=>`<i style="left:${k/END*100}%"></i>`).join(''):'';
+if(sel){const T=at(sel,frame)[mode];for(let i=0;i<3;i++){$('a'+i).value=T[i];$('v'+i).textContent=(+T[i]).toFixed(mode==='r'?0:1)}$('col').value=sel.color}
+for(let i=0;i<3;i++)$('a'+i).disabled=!sel;draw()}
+function ranges(){const[lo,hi,st]={p:[-6,6,.1],r:[-360,360,5],s:[.1,4,.1]}[mode];
+$('axes').innerHTML=['X','Y','Z'].map((n,i)=>`<label class="ax">${n}<input type="range" id="a${i}" min="${lo}" max="${hi}" step="${st}"><span id="v${i}"></span></label>`).join('');
+for(let i=0;i<3;i++)$('a'+i).oninput=e=>{if(!sel)return;playing=false;const t=Math.round(frame),T=copy(at(sel,t));T[mode][i]=+e.target.value;
+if(!Object.keys(sel.keys).length&&t===0)sel.base=T;else{if(!Object.keys(sel.keys).length)sel.keys[0]=copy(sel.base);sel.keys[t]=T}save();sync()};sync()}
+const COL=['#e8704f','#4fb3a9','#e6c34a','#8c7ae6','#6fbf5f','#d96aa7'];
+for(const t in NAMES){const b=document.createElement('button');b.textContent='+ '+NAMES[t];b.onclick=()=>{sel={type:t,color:COL[objs.length%6],base:base(),keys:{}};objs.push(sel);save();sync()};$('add').append(b)}
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{mode=b.dataset.m;document.querySelectorAll('[data-m]').forEach(x=>x.classList.toggle('on',x===b));ranges()});
+$('col').oninput=e=>{if(sel){sel.color=e.target.value;save();draw()}};
+$('del').onclick=()=>{objs=objs.filter(o=>o!==sel);sel=null;save();sync()};
+$('key').onclick=()=>{if(sel){const t=Math.round(frame);sel.keys[t]=copy(at(sel,t));save();sync()}};
+$('unkey').onclick=()=>{if(sel){const t=Math.round(frame),T=at(sel,t);delete sel.keys[t];if(!Object.keys(sel.keys).length)sel.base=copy(T);save();sync()}};
+$('tl').oninput=e=>{playing=false;frame=+e.target.value;sync()};
+let last=0;function tick(now){if(!playing)return;frame=(frame+Math.min(now-last,100)/1000*FPS)%END;last=now;sync();requestAnimationFrame(tick)}
+$('play').onclick=()=>{playing=!playing;if(playing){last=performance.now();requestAnimationFrame(tick)}sync()};
+function demo(){const k=(x,y,z,r=0,s=[1,1,1])=>({p:[x,y,z],r:[0,r,0],s});
+const ball={type:'sphere',color:COL[0],base:base(),keys:{}};[0,24,48,72,96,120].forEach((t,i)=>ball.keys[t]=i%2?k(-4+t/15,.7,0,0,[1.2,.7,1.2]):k(-4+t/15,3.5,0));
+const box={type:'cube',color:COL[1],base:base(),keys:{0:k(0,.7,-3),120:k(0,.7,-3,360)}};
+objs=[ball,box];sel=ball;frame=0;save();sync()}
+$('demo').onclick=demo;
+let armed=0;$('clear').onclick=e=>{const b=e.target;if(!armed){b.textContent='ફરી ટેપ કરો';armed=setTimeout(()=>{armed=0;b.textContent='બધું સાફ કરો'},3000);return}clearTimeout(armed);armed=0;b.textContent='બધું સાફ કરો';objs=[];sel=null;playing=false;save();sync()};
+const ptr=new Map();let moved=0;
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);if(!ptr.size)moved=0;else moved=99;ptr.set(e.pointerId,[e.clientX,e.clientY])};
+cv.onpointermove=e=>{const o=ptr.get(e.pointerId);if(!o)return;const n=[e.clientX,e.clientY],dx=n[0]-o[0],dy=n[1]-o[1];
+if(ptr.size===1){cam.yaw+=dx*.008;cam.pitch=Math.max(-.2,Math.min(1.45,cam.pitch+dy*.008));moved+=Math.abs(dx)+Math.abs(dy)}
+else{const q=[...ptr].find(([id])=>id!==e.pointerId)[1],was=Math.hypot(o[0]-q[0],o[1]-q[1]),is=Math.hypot(n[0]-q[0],n[1]-q[1]);if(is>0)cam.d=Math.max(6,Math.min(30,cam.d*was/is))}
+ptr.set(e.pointerId,n);draw()};
+cv.onpointerup=e=>{ptr.delete(e.pointerId);if(!ptr.size&&moved<8){const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*cv.width/r.width,y=(e.clientY-r.top)*cv.height/r.height;sel=null;
+for(let i=drawn.length-1;i>=0;i--){g.beginPath();drawn[i].pts.forEach((p,j)=>j?g.lineTo(...p):g.moveTo(...p));g.closePath();if(g.isPointInPath(x,y)){sel=drawn[i].o;break}}sync()}};
+cv.onpointercancel=e=>ptr.delete(e.pointerId);
+cv.onwheel=e=>{e.preventDefault();cam.d=Math.max(6,Math.min(30,cam.d+e.deltaY*.01));draw()};
+addEventListener('resize',draw);
+ranges();
+let stored=null;try{stored=JSON.parse(localStorage.getItem('anim3d'))}catch(e){}
+if(Array.isArray(stored)){objs=stored;sel=objs[0]||null;sync()}else demo();
+</script>
